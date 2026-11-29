@@ -101,12 +101,37 @@ function renderAuth(mode = 'login', notice = '') {
             <button class="btn btn-primary btn-full" type="submit"><span>${signup ? 'Daftar akun' : 'Masuk ke KelasKita'}</span><span class="btn-arrow">→</span></button>
           </form>
           <p class="auth-switch">${signup ? 'Sudah memiliki akun?' : 'Belum memiliki akun?'} <button type="button" class="text-button" id="auth-toggle">${signup ? 'Masuk' : 'Daftar sekarang'}</button></p>
+          ${!signup ? '<p class="auth-switch"><button type="button" class="text-button" id="resend-confirmation">Kirim ulang email verifikasi</button></p>' : ''}
           <div class="auth-foot"><span>✦</span> Dibangun untuk pengalaman belajar yang bermakna</div>
         </div>
       </section>
     </main>`;
 
   document.querySelector('#auth-toggle').addEventListener('click', () => renderAuth(signup ? 'login' : 'signup'));
+  document.querySelector('#resend-confirmation')?.addEventListener('click', async (event) => {
+    const emailInput = document.querySelector('#auth-form input[name="email"]');
+    const email = String(emailInput?.value || '').trim().toLowerCase();
+    if (!email) {
+      toast('Masukkan alamat email terlebih dahulu, lalu kirim ulang verifikasi.', 'error');
+      emailInput?.focus();
+      return;
+    }
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const { error } = await state.supabase.auth.resend({
+        type: 'signup',
+        email,
+        options: { emailRedirectTo: window.location.origin },
+      });
+      if (error) throw error;
+      toast('Permintaan email verifikasi baru berhasil dikirim. Periksa kotak masuk dan folder spam.');
+    } catch (error) {
+      toast(escapeError(error), 'error');
+    } finally {
+      button.disabled = false;
+    }
+  });
   document.querySelector('#auth-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -122,7 +147,12 @@ function renderAuth(mode = 'login', notice = '') {
         const { data, error } = await state.supabase.auth.signUp({
           email,
           password,
-          options: { data: { full_name: fullName } },
+          options: {
+            data: { full_name: fullName },
+            // Kembali ke origin tempat aplikasi dibuka (misalnya localhost:5173),
+            // bukan ke Site URL bawaan Supabase yang mungkin masih localhost:3000.
+            emailRedirectTo: window.location.origin,
+          },
         });
         if (error) throw error;
         if (data.session) {
@@ -700,6 +730,19 @@ async function init() {
   if (!SUPABASE_URL || !SUPABASE_KEY || SUPABASE_URL.includes('YOUR-PROJECT')) {
     renderConfigError(); return;
   }
+  // Supabase mengirimkan error verifikasi di URL hash. Tampilkan pesan yang
+  // ramah saat link kedaluwarsa, lalu bersihkan hash error dari address bar.
+  const callbackParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  const callbackError = callbackParams.get('error_code') || callbackParams.get('error');
+  let callbackNotice = '';
+  if (callbackError === 'otp_expired') {
+    callbackNotice = 'Tautan konfirmasi email sudah kedaluwarsa atau sudah pernah digunakan. Masukkan email Anda, lalu pilih “Kirim ulang email verifikasi” untuk menerima tautan baru.';
+    window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
+  } else if (callbackError) {
+    callbackNotice = callbackParams.get('error_description') || 'Verifikasi email belum berhasil. Silakan kirim ulang email verifikasi.';
+    window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
+  }
+
   state.supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
     auth: { autoRefreshToken: true, persistSession: true, detectSessionInUrl: true },
   });
@@ -709,7 +752,7 @@ async function init() {
     try { await loadUser(session.user); }
     catch (loadError) { renderAuth('login', escapeError(loadError)); }
   } else {
-    renderAuth('login');
+    renderAuth('login', callbackNotice);
   }
   state.supabase.auth.onAuthStateChange(async (event, sessionState) => {
     if (event === 'SIGNED_OUT') {
